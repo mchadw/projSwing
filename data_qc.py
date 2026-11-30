@@ -85,9 +85,17 @@ def rally(first: object, second: object) -> list[str | None]:
     return shots
 
 
-def _eligible_transitions(
+def response_pairs(
     first: object, second: object, server: int, player_side: int
-) -> tuple[int, int, list[tuple[str, str]]]:
+) -> tuple[list[str | None], list[tuple], list[tuple[str, str]]]:
+    """Parse a point and return (shots, candidate pairs, eligible pairs).
+
+    Candidate pairs are every opponent-shot -> player-shot adjacency, determined by
+    the alternating hitter sequence (the returner hits first), so missing shot
+    buckets stay in the denominator. Eligible pairs are the subset where both shots
+    fall in the six analysis buckets.
+    """
+
     shots = rally(first, second)
     hitter = 3 - server
     hitters = []
@@ -103,6 +111,13 @@ def _eligible_transitions(
             candidates.append(pair)
             if pair[0] is not None and pair[1] is not None:
                 eligible.append((pair[0], pair[1]))
+    return shots, candidates, eligible
+
+
+def _eligible_transitions(
+    first: object, second: object, server: int, player_side: int
+) -> tuple[int, int, list[tuple[str, str]]]:
+    _, candidates, eligible = response_pairs(first, second, server, player_side)
     return len(candidates), len(eligible), eligible
 
 
