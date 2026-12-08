@@ -85,15 +85,39 @@ def rally(first: object, second: object) -> list[str | None]:
     return shots
 
 
-def response_pairs(
-    first: object, second: object, server: int, player_side: int
-) -> tuple[list[str | None], list[tuple], list[tuple[str, str]]]:
-    """Parse a point and return (shots, candidate pairs, eligible pairs).
+# Sentinel for "the player's previous shot was their own serve". The parser strips
+# the serve from the token list, so when the player served and the opponent's return
+# is the first token there is no earlier player token; we name that situation
+# explicitly. Real shot tokens are "f"/"b" plus a digit, so this can never collide.
+SERVE_TOKEN = "S"
 
-    Candidate pairs are every opponent-shot -> player-shot adjacency, determined by
-    the alternating hitter sequence (the returner hits first), so missing shot
-    buckets stay in the denominator. Eligible pairs are the subset where both shots
-    fall in the six analysis buckets.
+
+def response_triples(
+    first: object, second: object, server: int, player_side: int
+) -> tuple[list[str | None], list[tuple[str | None, str | None, str | None]]]:
+    """Parse a point and return (shots, triples).
+
+    Each triple is (prev_own, incoming, reply) for every opponent-shot -> player-shot
+    adjacency, determined by the alternating hitter sequence (the returner hits
+    first). `prev_own` is the player's own shot immediately before `incoming` in the
+    same rally: SERVE_TOKEN if the player served and `incoming` is the opponent's
+    return, otherwise the earlier parsed bucket.
+
+    Invariants this relies on:
+    * Hitters strictly alternate, so for index i >= 1 in a candidate pair
+      (hitters[i] == opponent), hitters[i - 1] must be the player; shots[i - 1] is
+      therefore always the player's own shot and needs no extra check.
+    * hitters[0] is the returner. If hitters[0] == opponent, the player served, so
+      the player's previous shot at i == 0 is the serve.
+    * prev_own only looks backward (index i - 1 or the serve), never at the reply
+      (index i + 1), so the context cannot leak the target within a rally.
+
+    None stays None. A bucket that could not be classified (prev_own, incoming or
+    reply) is kept as None instead of being dropped or replaced by SERVE_TOKEN.
+    Dropping would shrink the order-2 population and make it incomparable with
+    order 1 (every model must be scored on identical test rows); substituting
+    SERVE_TOKEN would invent information. Keeping None lets the caller decide, in
+    one place, how to back off, and keeps the candidate denominator auditable.
     """
 
     shots = rally(first, second)
@@ -103,14 +127,32 @@ def response_pairs(
         hitters.append(hitter)
         hitter = 3 - hitter
     opponent = 3 - player_side
-    candidates = []
-    eligible = []
+    triples = []
     for index in range(len(shots) - 1):
         if hitters[index] == opponent and hitters[index + 1] == player_side:
-            pair = (shots[index], shots[index + 1])
-            candidates.append(pair)
-            if pair[0] is not None and pair[1] is not None:
-                eligible.append((pair[0], pair[1]))
+            prev_own = SERVE_TOKEN if index == 0 else shots[index - 1]
+            triples.append((prev_own, shots[index], shots[index + 1]))
+    return shots, triples
+
+
+def response_pairs(
+    first: object, second: object, server: int, player_side: int
+) -> tuple[list[str | None], list[tuple], list[tuple[str, str]]]:
+    """Return (shots, candidate pairs, eligible pairs) for one point.
+
+    This is now a thin wrapper over `response_triples`: it can be one because a pair
+    is just a triple with the `prev_own` context dropped. Building both from the same
+    walk guarantees the order-1 view and the order-2 view of a point can never
+    disagree about which adjacencies exist, so adding context cannot change the
+    order-1 population, its coverage statistics, or the QC ledger that uses it.
+
+    Candidate pairs keep missing buckets (stable denominator); eligible pairs are the
+    subset where both shots fall in the six analysis buckets.
+    """
+
+    shots, triples = response_triples(first, second, server, player_side)
+    candidates = [(incoming, reply) for _, incoming, reply in triples]
+    eligible = [pair for pair in candidates if None not in pair]
     return shots, candidates, eligible
 
 
